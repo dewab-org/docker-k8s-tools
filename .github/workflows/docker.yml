@@ -125,7 +125,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: dewab-org/homelab.actions-runner/.github/workflows/build-image.yml@d589008961ee7757f0c1b08b19aa8e7a24009feb
+    uses: dewab-org/homelab.actions-runner/.github/workflows/build-image.yml@1ef05a8aa61361ea97f94db7f27b6073ece3ed02
     with:
       image_name: k8s-cli-toolkit
       target: ${{ matrix.variant }}
