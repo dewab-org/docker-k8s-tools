@@ -1,7 +1,8 @@
 name: Docker
 
-# Builds on the in-cluster arc-runners scale set through the estate's shared
+# Runs on the in-cluster arc-runners scale set through the estate's shared
 # image pipeline (dewab-org/homelab.actions-runner build-image.yml), which
+# builds on docker01's BuildKit (falling back to the in-cluster one) and
 # publishes one build to both harbor.lab.local/homelab/k8s-cli-toolkit and
 # ghcr.io/dewab-org/k8s-cli-toolkit. The Harbor robot credential comes from
 # Vault via the runner's ServiceAccount, so no registry secret is stored here.
@@ -125,8 +126,9 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: dewab-org/homelab.actions-runner/.github/workflows/build-image.yml@1ef05a8aa61361ea97f94db7f27b6073ece3ed02
+    uses: dewab-org/homelab.actions-runner/.github/workflows/build-image.yml@34cbb5e3063debaeadeb68715f908b73b20b900a
     with:
+      builder: docker01
       image_name: k8s-cli-toolkit
       target: ${{ matrix.variant }}
       version: ${{ matrix.version }}
@@ -144,53 +146,33 @@ jobs:
     runs-on: arc-runners
     permissions:
       contents: read
-      packages: read
       security-events: write
-    env:
-      IMAGE_REF: ghcr.io/${{ github.repository_owner }}/k8s-cli-toolkit:${{ matrix.sha_tag }}
-      TRIVY_USERNAME: ${{ github.actor }}
-      TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      # Full report: OS packages and the bundled Go binaries (and, for the
-      # azure variants, az's Python libraries) alike.
-      - name: Scan with Trivy (report)
-        uses: aquasecurity/trivy-action@v0.36.0
+      # Harbor scans every push with Trivy, so this reads that result rather
+      # than pulling and scanning the image again on the runner.
+      #
+      # Gates on Debian packages only (`packages: os`). These images ship
+      # upstream release binaries for k9s, helm, kapp and friends; those carry
+      # HIGH findings in the Go stdlib they were compiled against, which only
+      # the upstream project can fix by cutting a new release. Gating on them
+      # would leave this pipeline permanently red while telling us nothing
+      # actionable - they stay visible in the Security tab via the SARIF
+      # report. OS findings with a fixed version, by contrast, are always ours
+      # to fix: rebuild no-cache.
+      - name: Fail on fixable HIGH/CRITICAL OS findings
+        id: scan
+        uses: dewab-org/homelab.actions-runner/.github/actions/harbor-scan@34cbb5e3063debaeadeb68715f908b73b20b900a
         with:
-          image-ref: ${{ env.IMAGE_REF }}
-          # Trivy's 5m default is too short for `all`, the largest variant:
-          # analysing its layers (secret scanning especially) timed out.
-          timeout: 15m
-          format: sarif
-          output: trivy-results.sarif
-          severity: CRITICAL,HIGH
-          # Without this, trivy-action ignores `severity` for SARIF and uploads
-          # every finding down to LOW to the Security tab.
-          limit-severities-for-sarif: true
-          exit-code: "0"
+          image: harbor.lab.local/homelab/k8s-cli-toolkit:${{ matrix.sha_tag }}
+          packages: os
+          sarif_file: trivy-results.sarif
 
-      - name: Upload Trivy results to Security tab
+      # The full report, OS packages and bundled binaries alike. Also when the
+      # gate failed: that is when the details are wanted.
+      - name: Upload results to Security tab
+        if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-${{ matrix.variant }}
         continue-on-error: true
-
-      # Gate on Debian packages only (`vuln-type: os`, which trivy-action maps
-      # to TRIVY_PKG_TYPES). These images ship upstream release binaries for
-      # k9s, helm, kapp and friends; those carry HIGH findings in the Go
-      # stdlib they were compiled against, which only the upstream project can
-      # fix by cutting a new release. Gating on them would leave this pipeline
-      # permanently red while telling us nothing actionable - they stay visible
-      # in the Security tab via the SARIF report above. OS findings with a
-      # fixed version, by contrast, are always ours to fix: rebuild no-cache.
-      - name: Fail on fixable HIGH/CRITICAL OS findings
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: ${{ env.IMAGE_REF }}
-          timeout: 15m
-          format: table
-          severity: CRITICAL,HIGH
-          vuln-type: os
-          ignore-unfixed: true
-          exit-code: "1"
-          skip-setup-trivy: true
